@@ -1,0 +1,23 @@
+# ==============================================================================
+# Telegram Game Host Bot - Python Dependencies
+# ==============================================================================
+
+# Async Telegram Bot API framework (v3.x)
+aiogram>=3.7.0
+
+# Cohere Command R+ async client (replaces OpenAI)
+cohere>=5.5.0
+
+# Async web search (DuckDuckGo)
+duckduckgo-search>=6.1.0
+
+# Environment & configuration management
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+pydantic-settings>=2.2.0
+
+# Async HTTP (transitive, but pinned for stability)
+aiohttp>=3.9.5
+
+# Logging enhancement (optional but recommended)
+loguru>=0.7.2
