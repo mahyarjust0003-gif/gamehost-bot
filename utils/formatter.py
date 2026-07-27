@@ -3,10 +3,10 @@ utils/formatter.py
 ==================
 Helper functions for formatting Telegram posts with HTML parse mode.
 
-STYLE: Each section wrapped in « ... » (NOT Telegram blockquote).
-- Title: bold, outside quotes
-- Each section: wrapped in « ... »
-- Footer: wrapped in « ... »
+STYLE: Each section wrapped in « ... » on the SAME line (compact layout).
+- Single-line section: « text »
+- Multi-line section: « line 1
+                      line 2 »
 """
 
 from __future__ import annotations
@@ -34,16 +34,11 @@ _PLACEHOLDER = "__TG_PROTECTED_{idx}__"
 
 
 def format_post_html(raw_text: str) -> str:
-    """Convert raw post text into Telegram-HTML-safe markup.
-    
-    Handles existing « » or > markers in the text, plus inline formatting.
-    """
+    """Convert raw post text into Telegram-HTML-safe markup."""
     lines = raw_text.split("\n")
     output: List[str] = []
-
     for line in lines:
         output.append(_process_inline(line))
-
     return "\n".join(output)
 
 
@@ -104,45 +99,15 @@ def build_post3() -> str:
 
 
 def format_intro_post(raw_text: str) -> str:
-    """Format raw text as POST 2 — EACH section wrapped in « ... ».
-    
-    Style (like model B):
+    """Format raw text as POST 2 — EACH section wrapped in « ... » compactly.
+
+    Style:
       - First section = HEADLINE (bold, outside quotes)
-      - Each subsequent section = wrapped in « ... »
+      - Each subsequent section wrapped in « ... » ON THE SAME LINE:
+          * Single-line section: « text »
+          * Multi-line section:  « line 1
+                                 line 2 »
       - Footer wrapped in « ... »
-    
-    Example input::
-    
-        💣 خفن‌ترین ماد...
-        
-        این ماد رسما بازی اصلی رو...
-        
-        ⚙️ حداقل سیستم:
-        CPU: i5
-        
-        📥 حجم: 11GB
-    
-    Example output::
-    
-        <b>💣 خفن‌ترین ماد...</b>
-        
-        «
-        این ماد رسما بازی اصلی رو...
-        »
-        
-        «
-        ⚙️ حداقل سیستم:
-        CPU: i5
-        »
-        
-        «
-        📥 حجم: 11GB
-        »
-        
-        «
-        🎮 Chat Host
-        📢 Game Host | فارسی ساز
-        »
     """
     if not raw_text or not raw_text.strip():
         return ""
@@ -169,30 +134,29 @@ def format_intro_post(raw_text: str) -> str:
     headline_lines = sections[0]
     result: List[str] = []
 
-    # First line of headline = bold title
     result.append(f"<b>{_process_inline(headline_lines[0])}</b>")
-    # Remaining lines of headline = plain (still outside quotes)
     for line in headline_lines[1:]:
         result.append(_process_inline(line))
 
-    # ── Step 3: each subsequent section wrapped in « ... » ──
+    # ── Step 3: each subsequent section wrapped in « ... » compactly ──
     for section in sections[1:]:
-        result.append("")  # blank line before each block for spacing
-        result.append("«")
-        for line in section:
-            result.append(_process_inline(line))
-        result.append("»")
+        if len(section) == 1:
+            # Single-line section: « text » (all on one line)
+            result.append(f"« {_process_inline(section[0])} »")
+        else:
+            # Multi-line section: « on first line, » on last line
+            result.append(f"« {_process_inline(section[0])}")
+            for line in section[1:-1]:
+                result.append(_process_inline(line))
+            result.append(f"{_process_inline(section[-1])} »")
 
     # ── Step 4: footer wrapped in « ... » ──
     full_text_lower = raw_text.lower()
     has_footer = ("chat host" in full_text_lower) or ("game host" in full_text_lower)
 
     if not has_footer:
-        result.append("")
-        result.append("«")
-        result.append("🎮 Chat Host")
-        result.append("📢 Game Host | فارسی ساز")
-        result.append("»")
+        result.append("« 🎮 Chat Host »")
+        result.append("« 📢 Game Host | فارسی ساز »")
 
     return "\n".join(result)
 
@@ -201,15 +165,7 @@ def format_intro_post(raw_text: str) -> str:
 
 
 def _process_inline(text: str) -> str:
-    """Process a single line of inline content.
-    
-    Steps (order matters!):
-      1. Convert [text](url) → <a href="url">text</a>
-      2. Convert bare URLs → <a href="url">url</a>
-      3. Protect <a> tags AND allowed HTML tags (<b>, <i>, ...)
-      4. Escape remaining HTML entities
-      5. Restore protected fragments
-    """
+    """Process a single line of inline content."""
     text = _LINK_RE.sub(_link_to_html, text)
     text = _URL_RE.sub(_url_to_link, text)
 
