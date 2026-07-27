@@ -48,6 +48,22 @@ from middlewares import AdminGuardMiddleware
 
 # ── Logging setup ────────────────────────────────────────────────────
 
+
+class _LoguruHandler(logging.Handler):
+    """Bridge stdlib logging records into loguru."""
+
+    def emit(self, record: logging.LogRecord) -> None:  # pragma: no cover
+        try:
+            from loguru import logger as lg
+
+            lg.opt(
+                depth=6,
+                exception=record.exc_info,
+            ).log(record.levelname, record.getMessage())
+        except Exception:
+            self.handleError(record)
+
+
 try:
     from loguru import logger as _loguru_logger
 
@@ -77,21 +93,6 @@ except ImportError:
     )
 
 logger = logging.getLogger(__name__)
-
-
-class _LoguruHandler(logging.Handler):
-    """Bridge stdlib logging records into loguru."""
-
-    def emit(self, record: logging.LogRecord) -> None:  # pragma: no cover
-        try:
-            from loguru import logger as lg
-
-            lg.opt(
-                depth=6,
-                exception=record.exc_info,
-            ).log(record.levelname, record.getMessage())
-        except Exception:
-            self.handleError(record)
 
 
 # ── Health-check HTTP server (for Render / Railway / Fly.io) ─────────
@@ -142,9 +143,13 @@ async def main() -> None:
         logger.error("BOT_TOKEN is not set! Copy .env.example to .env and fill it in.")
         sys.exit(1)
 
+    # Cohere API token is now OPTIONAL — the bot works in formatting-only
+    # mode without any LLM.  We just warn if it's missing.
     if not settings.COHERE_API_TOKEN or "example" in settings.COHERE_API_TOKEN.lower():
-        logger.error("COHERE_API_TOKEN is not set! Edit your .env file.")
-        sys.exit(1)
+        logger.info(
+            "COHERE_API_TOKEN not set — running in formatting-only mode "
+            "(no LLM generation). This is fine for the current flow."
+        )
 
     if not settings.admin_ids_list:
         logger.warning(
@@ -153,8 +158,7 @@ async def main() -> None:
         )
 
     logger.info(
-        "Config loaded → model=%s, admins=%s, channel=%s",
-        settings.COHERE_MODEL,
+        "Config loaded → admins=%s, channel=%s",
         settings.admin_ids_list,
         settings.CHANNEL_ID or "(disabled)",
     )

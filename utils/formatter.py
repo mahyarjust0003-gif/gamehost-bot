@@ -114,6 +114,132 @@ def truncate_for_preview(text: str, max_chars: int = 200) -> str:
     return text[:max_chars].rstrip() + "…"
 
 
+# ── POST 1 & POST 3 templates (fast, no LLM) ─────────────────────────
+
+#: Special-Unicode "Chat Host" / "Game Host" footer used in every post.
+_CHAT_HOST_LINE = "🎮 𝑪𝒉𝒂𝒕 𝑯𝒐𝒔𝒕 (https://t.me/Chat_Host1)"
+_GAME_HOST_LINE = "📢 𝑮𝒂𝒎𝒆 𝑯𝒐𝒔𝒕 | فارسی ساز (https://t.me/Game_host1)"
+
+
+def build_post1(game_name: str, source_team: str, source_link: str) -> str:
+    """Build POST 1 (Poster & Source) from template — no LLM needed.
+
+    Parameters
+    ----------
+    game_name:
+        The game title, e.g. ``"Cyberpunk 2077"``.
+    source_team:
+        The patch/fa-saz team name, e.g. ``"FitGirl"``.
+    source_link:
+        The source/patch URL (may be empty).
+
+    Returns
+    -------
+    str
+        The complete POST 1 text, ready to send or copy.
+    """
+    # Build the source line depending on whether a link was provided.
+    if source_link:
+        source_line = f"🟣 S⊕URCΞ : {source_team} ({source_link})"
+    elif source_team:
+        source_line = f"🟣 S⊕URCΞ : {source_team}"
+    else:
+        source_line = "🟣 S⊕URCΞ : نامشخص"
+
+    return (
+        f"فارسی ساز بازی : {game_name}\n"
+        f"به درخواست خودتون در کانال قرار گرفت🤝\n"
+        f"{source_line}\n"
+        f"\n"
+        f"فارسی ساز های درخواستیتون رو برامون زیر همین پست کامنت کنید👇\n"
+        f"{_CHAT_HOST_LINE}\n"
+        f"{_GAME_HOST_LINE}"
+    )
+
+
+def build_post3() -> str:
+    """Build POST 3 (File & Password) — completely static template.
+
+    Returns
+    -------
+    str
+        The complete POST 3 text, always identical.
+    """
+    return (
+        "راهنمای نصب داخل فایل موجوده📨\n"
+        "با ری اکشن و فوروارد پست ها از ما حمایت کنید🙏\n"
+        "\n"
+        "PASSWORD🗝 : @Game_Host1\n"
+        f"{_CHAT_HOST_LINE}\n"
+        f"{_GAME_HOST_LINE}"
+    )
+
+
+def format_intro_post(raw_text: str) -> str:
+    """Format raw text (from any AI) as POST 2 with blockquote styling.
+
+    This is the core "formatting" function.  Mahyar pastes the raw game
+    intro text he got from a separate, more capable AI, and this function
+    wraps it in the exact Telegram blockquote structure required:
+
+    * The **first non-empty line** stays OUTSIDE the blockquote (it acts
+      as the headline).
+    * Every subsequent line gets a ``> `` prefix (blockquote).
+    * Empty lines inside the blockquote become just ``>``.
+    * The standard footer (``🎮 Chat Host`` / ``📢 Game Host | فارسی ساز``)
+      is appended inside the blockquote — unless the raw text already
+      contains a footer, in which case it's kept as-is.
+
+    Parameters
+    ----------
+    raw_text:
+        The raw, unformatted text from another AI.  May contain any
+        number of lines, emojis, hashtags, etc.
+
+    Returns
+    -------
+    str
+        Properly blockquoted POST 2 text (with ``> `` markers, ready to
+        copy into a channel post or send via the bot).
+    """
+    if not raw_text or not raw_text.strip():
+        return ""
+
+    raw_lines = raw_text.strip().split("\n")
+
+    # Find the first non-empty line → that's the headline.
+    headline_idx = 0
+    for i, line in enumerate(raw_lines):
+        if line.strip():
+            headline_idx = i
+            break
+
+    headline = raw_lines[headline_idx].strip()
+    body_lines = [line.strip() for line in raw_lines[headline_idx + 1:]]
+
+    # Build the formatted post.
+    result: List[str] = [headline]
+
+    for line in body_lines:
+        if line:
+            result.append(f"> {line}")
+        else:
+            result.append(">")
+
+    # Check whether the raw text already includes a footer.
+    combined_lower = " ".join(body_lines).lower()
+    has_footer = ("chat host" in combined_lower) or ("game host" in combined_lower)
+
+    if not has_footer:
+        # Ensure there's a blank blockquote line before the footer.
+        if result and result[-1] != ">":
+            result.append(">")
+        result.append("> 🎮 Chat Host")
+        result.append("> 📢 Game Host | فارسی ساز")
+
+    return "\n".join(result)
+
+
 # ── Internal helpers ─────────────────────────────────────────────────
 
 

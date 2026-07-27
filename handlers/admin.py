@@ -7,36 +7,37 @@ All handlers in this router are gated by :class:`AdminGuardMiddleware`
 (registered in ``main.py``), so only users listed in ``ADMIN_IDS``
 can interact with the bot.
 
-Interaction flow
-----------------
-1.  ``/start``          →  welcome message + quick help.
-2.  ``/post``           →  begins the interactive posting wizard (FSM).
-3.  ``/post <args>``    →  one-shot mode (skips the wizard).
-4.  Text messages       →  interpreted according to the current FSM state.
-5.  ``/cancel``         →  aborts the wizard at any point.
-6.  Inline buttons      →  copy a post to clipboard / publish to channel.
+NEW SIMPLIFIED FLOW (formatting-only mode)
+------------------------------------------
+The bot no longer calls any LLM or web-search API.  It's now a **fast
+formatter**:
 
-The wizard uses aiogram's FSM (MemoryStorage) with two states:
+1.  ``/post Game | Team | Link``  →  generates **POST 1** (Poster &
+    Source) instantly from a template.  No waiting, no API calls.
 
-    PostStates.waiting_for_game_name
-    PostStates.waiting_for_source_info
+2.  Any **plain text message** (no command)  →  formatted as **POST 2**
+    (Game Intro with blockquote).  Mahyar pastes the raw intro text he
+    got from a separate, more capable AI, and the bot wraps it in the
+    correct ``> `` blockquote structure automatically.
 
-Generated posts are cached in a simple in-memory dict keyed by user ID
-so the "publish" callback can retrieve them without re-running the LLM.
-For a multi-admin production deployment, swap this for Redis or a DB.
+3.  ``/file``  →  generates **POST 3** (File & Password) — a static
+    template that's always the same.
+
+4.  ``/start``, ``/help``  →  welcome / usage guide.
+
+This makes the bot **instant** — no more 30-second waits for LLM
+generation.  Mahyar controls the content quality by choosing which AI
+generates the intro text.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
-from typing import Dict, Optional
+from typing import Optional
 
 from aiogram import F, Router
-from aiogram.filters import Command, CommandStart, StateFilter
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
+from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -53,54 +54,67 @@ except ImportError:  # pragma: no cover
     _HAS_COPY_TEXT = False
 
 from config import settings
-from services.llm_service import GeneratedPosts, LLMService
-from services.search_service import SearchService
-from utils.formatter import format_post_html, sanitize_raw_for_copy
+from utils.formatter import (
+    build_post1,
+    build_post3,
+    format_intro_post,
+    format_post_html,
+    sanitize_raw_for_copy,
+)
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="admin")
 
-# ── FSM states ───────────────────────────────────────────────────────
 
-
-class PostStates(StatesGroup):
-    """Wizard states for the interactive posting flow."""
-
-    waiting_for_game_name = State()
-    waiting_for_source_info = State()
-
-
-# ── In-memory post cache (per user) ──────────────────────────────────
-
-_post_cache: Dict[int, GeneratedPosts] = {}
-
-# ── Service instances (instantiated once, reused) ────────────────────
-
-_search_service = SearchService()
-_llm_service = LLMService()
-
-# ── Unicode art / constants ──────────────────────────────────────────
+# ── Welcome & help text ──────────────────────────────────────────────
 
 _WELCOME_TEXT = (
     "سلام +☲‌ MAHYAR عزیز 👋\n\n"
-    "به ربات مدیریت کانال <b>Game Host | فارسی ساز</b> خوش اومدی.\n\n"
-    "📥 برای ساخت پست جدید، دستور <code>/post</code> رو بفرست.\n"
-    "📋 راهنمای کامل: <code>/help</code>\n"
-    "❌ لغو عملیات: <code>/cancel</code>"
+    "به ربات <b>فرمت‌بندی کانال Game Host | فارسی ساز</b> خوش اومدی.\n\n"
+    "📡 <b>سرعته:** بدون هوش مصنوعی، فقط فرمت‌بندی!</b>\n\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "📌 <b>پست ۱ (پوستر):</b>\n"
+    "<code>/post نام بازی | تیم | لینک</code>\n\n"
+    "📌 <b>پست ۲ (معرفی):</b>\n"
+    "متن خام رو همینجا بفرست → ربات با blockquote فرمتش می‌کنه\n\n"
+    "📌 <b>پست ۳ (فایل و رمز):</b>\n"
+    "<code>/file</code>\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "📖 راهنما: <code>/help</code>"
 )
 
 _HELP_TEXT = (
-    "<b>📖 راهنمای ربات</b>\n\n"
-    "<b>/start</b> – پیام خوش‌آمد\n"
-    "<b>/post</b> – شروع ویزارد ساخت پست (مرحله‌به‌مرحله)\n"
-    "<b>/post نام بازی | تیم | لینک</b> – ساخت سریع در یک پیام\n"
-    "<b>/cancel</b> – لغو عملیات جاری\n\n"
-    "<b>فرمت منبع:</b>\n"
-    "<code>نام تیم | https://link.com</code>\n"
-    "<code>نام تیم (https://link.com)</code>\n"
-    "<code>نام تیم</code> (بدون لینک)\n"
+    "<b>📖 راهنمای ربات فرمت‌بندی</b>\n\n"
+    "این ربات <b>سریع</b> هست — بدون هوش مصنوعی، فقط قالب‌بندی.\n\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "🔵 <b>پست ۱ — پوستر و منبع</b>\n"
+    "دستور:\n"
+    "<code>/post نام بازی | تیم | لینک</code>\n\n"
+    "<i>مثال:</i>\n"
+    "<code>/post Cyberpunk 2077 | FitGirl | https://example.com</code>\n\n"
+    "<i>بدون لینک:</i>\n"
+    "<code>/post Cyberpunk 2077 | FitGirl</code>\n\n"
+    "<i>بدون تیم:</i>\n"
+    "<code>/post Cyberpunk 2077</code>\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "🟢 <b>پست ۲ — معرفی بازی</b>\n"
+    "متن خام بازی رو (که از هوش مصنوعی دیگه گرفتی) همینجا بفرست.\n"
+    "ربات خودکار:\n"
+    "  • خط اول رو تیتر می‌کنه (بیرون blockquote)\n"
+    "  • بقیه خطوط رو داخل blockquote می‌ذاره\n"
+    "  • فوتر استاندارد اضافه می‌کنه\n\n"
+    "<i>مثال متن خام:</i>\n"
+    "<code>🔥 سیبرپانک ۲۰۷۷\nسیستم مورد نیاز:\nCPU: i5\nRAM: 8GB</code>\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "🟣 <b>پست ۳ — فایل و رمز</b>\n"
+    "دستور:\n"
+    "<code>/file</code>\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "💡 <b>نکته:</b> هر پست یه دکمه‌ی <b>📋 کپی</b> داره.\n"
+    "باهاش متن خام رو کپی کن و توی کانال پیست کن."
 )
+
 
 # ── Command handlers ─────────────────────────────────────────────────
 
@@ -117,234 +131,91 @@ async def cmd_help(message: Message) -> None:
     await message.answer(_HELP_TEXT)
 
 
-@router.message(Command("cancel"), StateFilter("*"))
-async def cmd_cancel(message: Message, state: FSMContext) -> None:
-    """Handle /cancel – abort the current wizard."""
-    current = await state.get_state()
-    if current is None:
-        await message.answer("عملیات فعالی برای لغو وجود ندارد. ✅")
-        return
-    await state.clear()
-    await message.answer("❌ عملیات لغو شد. برای شروع جدید /post رو بفرست.")
+@router.message(Command("file"))
+async def cmd_file(message: Message) -> None:
+    """Handle /file – generate POST 3 (File & Password)."""
+    post3 = build_post3()
+    keyboard = _build_copy_keyboard("پست ۳", post3)
+    await message.answer(format_post_html(post3), reply_markup=keyboard)
 
 
 @router.message(Command("post"))
-async def cmd_post(message: Message, state: FSMContext) -> None:
-    """Handle /post – start the posting wizard or one-shot mode.
+async def cmd_post(message: Message) -> None:
+    """Handle /post – generate POST 1 (Poster & Source) instantly.
 
-    Supports two invocation styles:
+    Usage::
 
-    * Interactive (no args)::
+        /post Game Name | Team | Link
+        /post Game Name | Team
+        /post Game Name
 
-          /post
-
-      Bot asks for the game name, then source info, then generates.
-
-    * One-shot (with args)::
-
-          /post Cyberpunk 2077 | FitGirl | https://fitgirl.repacks.com/cp2077
-
-      Bot skips the wizard and generates immediately.
+    No LLM, no web search — just template filling.  Instant! ⚡
     """
-    # Strip the "/post" prefix and any leading whitespace.
     raw_args = message.text or ""
     args = raw_args[len("/post"):].strip()
 
-    if args:
-        # ── One-shot mode ──
-        game_name, source_team, source_link = parse_one_shot_args(args)
-        if not game_name:
-            await message.answer(
-                "⚠️ فرمت صحیح:\n"
-                "<code>/post نام بازی | تیم | لینک</code>"
-            )
-            return
-        await _run_generation(message, game_name, source_team, source_link)
+    if not args:
+        await message.answer(
+            "⚠️ فرمت صحیح:\n"
+            "<code>/post نام بازی | تیم | لینک</code>\n\n"
+            "<i>مثال:</i>\n"
+            "<code>/post Cyberpunk 2077 | FitGirl | https://example.com</code>"
+        )
         return
 
-    # ── Interactive wizard ──
-    await state.clear()
-    await state.set_state(PostStates.waiting_for_game_name)
-    await message.answer(
-        "🎮 <b>ویزارد ساخت پست</b>\n\n"
-        "نام بازی رو وارد کن:\n\n"
-        "<i>مثال: Cyberpunk 2077</i>\n\n"
-        "<i>برای لغو: /cancel</i>"
-    )
+    game_name, source_team, source_link = parse_one_shot_args(args)
 
-
-# ── FSM message handlers ─────────────────────────────────────────────
-
-
-@router.message(PostStates.waiting_for_game_name, F.text)
-async def process_game_name(message: Message, state: FSMContext) -> None:
-    """Receive the game name and ask for source info."""
-    game_name = (message.text or "").strip()
     if not game_name:
-        await message.answer("⚠️ نام بازی نمی‌تونه خالی باشه. دوباره وارد کن:")
+        await message.answer("⚠️ نام بازی نمی‌تونه خالی باشه.")
         return
 
-    await state.update_data(game_name=game_name)
-    await state.set_state(PostStates.waiting_for_source_info)
-    await message.answer(
-        f"✅ بازی: <b>{_escape_html(game_name)}</b>\n\n"
-        "حالا اطلاعات منبع رو وارد کن:\n\n"
-        "<b>فرمت‌های مجاز:</b>\n"
-        "<code>نام تیم | https://link.com</code>\n"
-        "<code>نام تیم (https://link.com)</code>\n"
-        "<code>نام تیم</code> ← بدون لینک\n\n"
-        "<i>برای لغو: /cancel</i>"
+    # Build POST 1 instantly — no waiting!
+    post1 = build_post1(
+        game_name=game_name,
+        source_team=source_team,
+        source_link=source_link,
     )
 
-
-@router.message(PostStates.waiting_for_source_info, F.text)
-async def process_source_info(message: Message, state: FSMContext) -> None:
-    """Receive source info, parse it, and kick off generation."""
-    raw_input = (message.text or "").strip()
-    if not raw_input:
-        await message.answer("⚠️ ورودی خالی است. دوباره تلاش کن یا /cancel بزن.")
-        return
-
-    source_team, source_link = parse_source_info(raw_input)
-
-    data = await state.get_data()
-    game_name = data.get("game_name", "")
-    await state.clear()
-
-    await _run_generation(message, game_name, source_team, source_link)
+    keyboard = _build_copy_keyboard("پست ۱", post1)
+    await message.answer(format_post_html(post1), reply_markup=keyboard)
 
 
-# ── Callback handlers (inline buttons) ───────────────────────────────
+# ── Plain text → POST 2 (formatting) ─────────────────────────────────
 
 
-@router.callback_query(F.data == "publish_posts")
-async def cb_publish_posts(callback: CallbackQuery) -> None:
-    """Publish all three cached posts to the configured channel."""
-    if not settings.CHANNEL_ID:
-        await callback.answer("⛔️ انتشار خودکار غیرفعال است.", show_alert=True)
-        return
+@router.message(F.text, ~F.text.startswith("/"))
+async def format_text_as_post2(message: Message) -> None:
+    """Any plain text (not a command) → format as POST 2.
 
-    user_id = callback.from_user.id
-    posts = _post_cache.get(user_id)
-    if posts is None:
-        await callback.answer("⚠️ پستی برای انتشار یافت نشد.", show_alert=True)
-        return
-
-    await callback.answer("📡 در حال انتشار به کانال...")
-
-    try:
-        for post_text in posts.as_list():
-            formatted = format_post_html(post_text)
-            await callback.bot.send_message(
-                chat_id=settings.CHANNEL_ID,
-                text=formatted,
-            )
-            # Small delay between posts so they appear in order.
-            await asyncio.sleep(0.5)
-    except Exception as exc:
-        logger.error("Failed to publish to channel: %s", exc)
-        await callback.message.answer(  # type: ignore[union-attr]
-            f"❌ خطا در انتشار به کانال: <code>{_escape_html(str(exc))}</code>\n"
-            "مطمئن شو ربات ادمین کاناله."
-        )
-        return
-
-    await callback.message.answer("✅ هر سه پست با موفقیت در کانال منتشر شدند!")  # type: ignore[union-attr]
-
-
-@router.callback_query(F.data == "regenerate")
-async def cb_regenerate(callback: CallbackQuery) -> None:
-    """Quick hint to start a new post."""
-    await callback.answer()
-    await callback.message.answer(  # type: ignore[union-attr]
-        "برای ساخت پست جدید، <code>/post</code> رو بفرست."
-    )
-
-
-# ── Catch-all for unexpected messages ────────────────────────────────
-
-
-@router.message(~F.text.startswith("/"), StateFilter(None))
-async def catch_all_text(message: Message) -> None:
-    """Handle text messages when no wizard is active."""
-    await message.answer(
-        "برای ساخت پست جدید از <code>/post</code> استفاده کن.\n"
-        "راهنما: <code>/help</code>"
-    )
-
-
-# ── Core generation pipeline ─────────────────────────────────────────
-
-
-async def _run_generation(
-    message: Message,
-    game_name: str,
-    source_team: str,
-    source_link: str,
-) -> None:
-    """Execute the full search → LLM → format → send pipeline.
-
-    This function is shared between one-shot mode and the wizard's
-    final step so the behaviour is identical either way.
+    Mahyar pastes the raw game-intro text he got from another AI, and
+    the bot wraps it in the correct blockquote structure.
     """
-    # Show a "processing" message with typing indicator.
-    processing_msg = await message.answer(
-        f"⏳ <b>در حال پردازش...</b>\n"
-        f"🎮 بازی: {_escape_html(game_name)}\n"
-        f"🔍 جستجوی اطلاعات + تولید محتوا با Cohere Command"
-    )
-    await message.answer_chat_action("typing")
-
-    try:
-        # 1. Web search
-        search_context = await _search_service.search_game_info(game_name)
-
-        # 2. LLM generation
-        posts = await _llm_service.generate_posts(
-            game_name=game_name,
-            source_team=source_team,
-            source_link=source_link,
-            search_context=search_context,
-        )
-
-        # 3. Cache for the publish callback
-        _post_cache[message.from_user.id] = posts  # type: ignore[union-attr]
-
-    except Exception as exc:
-        logger.exception("Generation pipeline failed")
-        await processing_msg.edit_text(
-            f"❌ <b>خطا در تولید پست</b>\n\n"
-            f"<code>{_escape_html(str(exc))}</code>\n\n"
-            f"دوباره تلاش کن: <code>/post</code>"
-        )
+    raw_text = message.text or ""
+    if not raw_text.strip():
+        await message.answer("⚠️ متن خالی است.")
         return
 
-    # 4. Delete the "processing" message.
-    try:
-        await processing_msg.delete()
-    except Exception:
-        pass  # non-fatal
+    # Format the text as POST 2.
+    post2 = format_intro_post(raw_text)
 
-    # 5. Send each post with a copy button.
-    labels = ["پست ۱ (پوستر)", "پست ۲ (معرفی)", "پست ۳ (فایل)"]
-    for post_text, label in zip(posts.as_list(), labels):
-        formatted = format_post_html(post_text)
-        keyboard = _build_copy_keyboard(label, post_text)
-        await message.answer(formatted, reply_markup=keyboard)
-        await asyncio.sleep(0.3)
+    if not post2:
+        await message.answer("⚠️ نتونستم متن رو فرمت کنم. دوباره تلاش کن.")
+        return
 
-    # 6. Send a summary with publish button (if channel is configured).
-    summary_kb = _build_summary_keyboard()
-    summary_text = (
-        "✅ <b>هر سه پست آماده‌ست!</b>\n\n"
-        "📋 با دکمه‌های زیر هر پست رو کپی کن.\n"
+    keyboard = _build_copy_keyboard("پست ۲", post2)
+    await message.answer(format_post_html(post2), reply_markup=keyboard)
+
+
+# ── Catch-all for unrecognized commands ──────────────────────────────
+
+
+@router.message(F.text.startswith("/"))
+async def catch_all_command(message: Message) -> None:
+    """Handle unrecognized commands."""
+    await message.answer(
+        "❓ دستور شناخته نشد.\n\n"
+        "📖 راهنما: <code>/help</code>"
     )
-    if settings.CHANNEL_ID:
-        summary_text += "📡 یا با دکمه‌ی «انتشار در کانال» همه رو همزمان بفرست."
-    else:
-        summary_text += "📡 انتشار خودکار غیرفعاله (CHANNEL_ID تنظیم نشده)."
-
-    await message.answer(summary_text, reply_markup=summary_kb)
 
 
 # ── Parsing helpers ──────────────────────────────────────────────────
@@ -374,14 +245,11 @@ def parse_source_info(text: str) -> tuple[str, str]:
 
     Accepted formats::
 
-        Team Name | https://link.com
         Team Name (https://link.com)
-        Team Name - https://link.com
         Team Name
-        https://link.com  (link only → team becomes "نامشخص")
+        https://link.com  (link only → team becomes empty)
 
-    Returns ``(team_name, source_link)``.  If no link is found,
-    ``source_link`` is an empty string.
+    Returns ``(team_name, source_link)``.
     """
     text = text.strip()
 
@@ -390,24 +258,9 @@ def parse_source_info(text: str) -> tuple[str, str]:
     if match:
         return match.group(1).strip(), match.group(2).strip()
 
-    # "Team | link" format
-    if "|" in text:
-        parts = text.split("|", 1)
-        return parts[0].strip(), parts[1].strip()
-
-    # "Team - link" format (only if there's a URL after the dash)
-    match = re.match(r"^(.+?)\s+-\s+(https?://\S+)\s*$", text)
-    if match:
-        return match.group(1).strip(), match.group(2).strip()
-
-    # Multi-line: "Team\nlink"
-    lines = [l.strip() for l in text.split("\n") if l.strip()]
-    if len(lines) >= 2 and re.match(r"https?://", lines[1]):
-        return lines[0], lines[1]
-
     # Just a URL → team unknown
     if re.match(r"https?://", text):
-        return "نامشخص", text
+        return "", text
 
     # Just a team name
     return text, ""
@@ -433,37 +286,3 @@ def _build_copy_keyboard(label: str, raw_text: str) -> InlineKeyboardMarkup:
         )
 
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
-
-
-def _build_summary_keyboard() -> InlineKeyboardMarkup:
-    """Build the summary keyboard (publish / regenerate)."""
-    buttons: list[list[InlineKeyboardButton]] = []
-
-    if settings.CHANNEL_ID:
-        buttons.append([
-            InlineKeyboardButton(
-                text="📡 انتشار در کانال",
-                callback_data="publish_posts",
-            )
-        ])
-
-    buttons.append([
-        InlineKeyboardButton(
-            text="🔄 ساخت پست جدید",
-            callback_data="regenerate",
-        )
-    ])
-
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
-# ── Misc helpers ─────────────────────────────────────────────────────
-
-
-def _escape_html(text: str) -> str:
-    """Quick HTML escaper for inline use in handler strings."""
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
