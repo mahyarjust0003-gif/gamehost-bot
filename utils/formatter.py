@@ -3,10 +3,12 @@ utils/formatter.py
 ==================
 Helper functions for formatting Telegram posts with HTML parse mode.
 
-STYLE: Each section in its OWN <blockquote> (no « » characters).
+STYLE:
 - Title: bold, outside blockquote
-- Each section: <blockquote>text</blockquote> (separate block per section)
-- Footer: in its own <blockquote>
+- Short sections (1-2 lines, <120 chars): normal <blockquote>
+- Long/heavy sections (description paragraphs): <blockquote expandable>
+  (minimized by default, user clicks to expand)
+- Footer: normal <blockquote>
 """
 
 from __future__ import annotations
@@ -28,6 +30,11 @@ _ALLOWED_TAG_RE: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDER = "__TG_PROTECTED_{idx}__"
+
+# Threshold: sections longer than this (in characters) OR with more than
+# this many lines become expandable (minimized) blockquotes.
+_EXPANDABLE_MIN_CHARS = 120
+_EXPANDABLE_MIN_LINES = 3
 
 
 # ── Public API ───────────────────────────────────────────────────────
@@ -101,24 +108,9 @@ def build_post3() -> str:
 def format_intro_post(raw_text: str) -> str:
     """Format raw text as POST 2 — EACH section in its OWN <blockquote>.
 
-    Style (matches reference image — NO « » characters, only blockquote):
-      - First section = HEADLINE (bold, outside blockquote)
-      - Each subsequent section = its OWN separate <blockquote>...</blockquote>
-      - Footer = in its own <blockquote>
-
-    Example output structure::
-
-        <b>💣 Title</b>
-
-        <blockquote>section 1 text</blockquote>
-
-        <blockquote>⚙️ section 2 line 1
-        line 2</blockquote>
-
-        <blockquote>📥 section 3 text</blockquote>
-
-        <blockquote>🎮 Chat Host
-        📢 Game Host | فارسی ساز</blockquote>
+    Long/heavy sections (like the description paragraph) use
+    <blockquote expandable> so they're minimized by default.
+    Short sections use normal <blockquote>.
     """
     if not raw_text or not raw_text.strip():
         return ""
@@ -150,10 +142,22 @@ def format_intro_post(raw_text: str) -> str:
         result.append(_process_inline(line))
 
     # ── Step 3: each subsequent section → its own <blockquote> ──
+    # Long sections become expandable (minimized).
     for section in sections[1:]:
         inner_lines = [_process_inline(line) for line in section]
         block_content = "\n".join(inner_lines)
-        result.append(f"<blockquote>{block_content}</blockquote>")
+
+        # Decide: expandable (minimized) or normal blockquote?
+        total_chars = sum(len(line) for line in inner_lines)
+        is_heavy = (
+            len(inner_lines) >= _EXPANDABLE_MIN_LINES
+            or total_chars >= _EXPANDABLE_MIN_CHARS
+        )
+
+        if is_heavy:
+            result.append(f"<blockquote expandable>{block_content}</blockquote>")
+        else:
+            result.append(f"<blockquote>{block_content}</blockquote>")
 
     # ── Step 4: footer in its own <blockquote> ──
     full_text_lower = raw_text.lower()
@@ -164,6 +168,7 @@ def format_intro_post(raw_text: str) -> str:
             "🎮 Chat Host",
             "📢 Game Host | فارسی ساز",
         ])
+        # Footer is short → normal blockquote
         result.append(f"<blockquote>{footer_inner}</blockquote>")
 
     return "\n".join(result)
