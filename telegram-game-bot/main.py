@@ -48,6 +48,22 @@ from middlewares import AdminGuardMiddleware
 
 # ── Logging setup ────────────────────────────────────────────────────
 
+
+class _LoguruHandler(logging.Handler):
+    """Bridge stdlib logging records into loguru."""
+
+    def emit(self, record: logging.LogRecord) -> None:  # pragma: no cover
+        try:
+            from loguru import logger as lg
+
+            lg.opt(
+                depth=6,
+                exception=record.exc_info,
+            ).log(record.levelname, record.getMessage())
+        except Exception:
+            self.handleError(record)
+
+
 try:
     from loguru import logger as _loguru_logger
 
@@ -77,21 +93,6 @@ except ImportError:
     )
 
 logger = logging.getLogger(__name__)
-
-
-class _LoguruHandler(logging.Handler):
-    """Bridge stdlib logging records into loguru."""
-
-    def emit(self, record: logging.LogRecord) -> None:  # pragma: no cover
-        try:
-            from loguru import logger as lg
-
-            lg.opt(
-                depth=6,
-                exception=record.exc_info,
-            ).log(record.levelname, record.getMessage())
-        except Exception:
-            self.handleError(record)
 
 
 # ── Health-check HTTP server (for Render / Railway / Fly.io) ─────────
