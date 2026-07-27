@@ -24,10 +24,6 @@ formatter**:
     template that's always the same.
 
 4.  ``/start``, ``/help``  →  welcome / usage guide.
-
-This makes the bot **instant** — no more 30-second waits for LLM
-generation.  Mahyar controls the content quality by choosing which AI
-generates the intro text.
 """
 
 from __future__ import annotations
@@ -116,6 +112,29 @@ _HELP_TEXT = (
 )
 
 
+# ── Safe send helper ─────────────────────────────────────────────────
+
+
+async def _safe_send(message: Message, html_text: str, label: str) -> None:
+    """Send a message with copy keyboard, fallback to no-keyboard on error.
+
+    Telegram's CopyTextButton has strict limits (256 chars, no HTML tags,
+    no control chars).  If sending with the keyboard fails, we retry
+    without it so the post always reaches the user.
+    """
+    keyboard = _build_copy_keyboard(label, html_text)
+    try:
+        await message.answer(format_post_html(html_text), reply_markup=keyboard)
+    except Exception as e:
+        logger.error(f"Send with keyboard failed ({label}): {e!r}")
+        # Fallback: send the post without the copy button
+        try:
+            await message.answer(format_post_html(html_text))
+        except Exception as e2:
+            logger.error(f"Send without keyboard also failed ({label}): {e2!r}")
+            await message.answer("⚠️ خطا در نمایش پست. لاگ رو چک کن.")
+
+
 # ── Command handlers ─────────────────────────────────────────────────
 
 
@@ -135,8 +154,7 @@ async def cmd_help(message: Message) -> None:
 async def cmd_file(message: Message) -> None:
     """Handle /file – generate POST 3 (File & Password)."""
     post3 = build_post3()
-    keyboard = _build_copy_keyboard("پست ۳", post3)
-    await message.answer(format_post_html(post3), reply_markup=keyboard)
+    await _safe_send(message, post3, "پست ۳")
 
 
 @router.message(Command("post"))
@@ -176,8 +194,7 @@ async def cmd_post(message: Message) -> None:
         source_link=source_link,
     )
 
-    keyboard = _build_copy_keyboard("پست ۱", post1)
-    await message.answer(format_post_html(post1), reply_markup=keyboard)
+    await _safe_send(message, post1, "پست ۱")
 
 
 # ── Plain text → POST 2 (formatting) ─────────────────────────────────
@@ -202,8 +219,19 @@ async def format_text_as_post2(message: Message) -> None:
         await message.answer("⚠️ نتونستم متن رو فرمت کنم. دوباره تلاش کن.")
         return
 
-    keyboard = _build_copy_keyboard("پست ۲", post2)
-    await message.answer(format_post_html(post2), reply_markup=keyboard)
+    await _safe_send(message, post2, "پست ۲")
+
+
+# ── Callback handlers ────────────────────────────────────────────────
+
+
+@router.callback_query(F.data == "copy_unavailable")
+async def cq_copy_unavailable(query: CallbackQuery) -> None:
+    """Handle clicks on the fallback (non-copy) button."""
+    await query.answer(
+        text="کپی خودکار در دسترس نیست.\nمتن رو به‌صورت دستی انتخاب و کپی کن.",
+        show_alert=True,
+    )
 
 
 # ── Catch-all for unrecognized commands ──────────────────────────────
@@ -269,17 +297,58 @@ def parse_source_info(text: str) -> tuple[str, str]:
 # ── Keyboard builders ────────────────────────────────────────────────
 
 
+# Telegram hard limit for copy_text button content
+_COPY_TEXT_MAX_LEN = 256
+
+
 def _build_copy_keyboard(label: str, raw_text: str) -> InlineKeyboardMarkup:
-    """Build an inline keyboard with a copy-to-clipboard button."""
+    """Build an inline keyboard with a copy-to-clipboard button.
+
+    Telegram's CopyTextButton has strict requirements:
+      • text must not be empty
+      • text must not exceed 256 chars
+      • HTML tags / control chars cause ``BUTTON_COPY_TEXT_INVALID``
+
+    We strip HTML tags, decode entities, truncate, and fall back to a
+    no-op button if the result is unusable.
+    """
     clean_text = sanitize_raw_for_copy(raw_text)
 
-    if _HAS_COPY_TEXT:
+    # Strip any remaining HTML tags (<b>, <i>, <code>, <blockquote>, ...)
+    clean_text = re.sub(r"<[^>]+>", "", clean_text)
+
+    # Decode common HTML entities that may have survived
+    clean_text = (
+        clean_text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+    )
+
+    # Collapse runs of whitespace into a single space
+    clean_text = re.sub(r"\s+", " ", clean_text).strip()
+
+    # Truncate to Telegram's 256-char limit (leave room for "...")
+    if len(clean_text) > _COPY_TEXT_MAX_LEN:
+        clean_text = clean_text[: _COPY_TEXT_MAX_LEN - 3] + "..."
+
+    # If text is empty or copy not supported → use fallback button
+    if not clean_text or not _HAS_COPY_TEXT:
+        button = InlineKeyboardButton(
+            text=f"📋 {label}",
+            callback_data="copy_unavailable",
+        )
+        return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+    try:
         button = InlineKeyboardButton(
             text=f"📋 کپی {label}",
             copy_text=CopyTextButton(text=clean_text),
         )
-    else:
-        # Fallback for older aiogram: no-op button (copy not supported).
+    except Exception:
         button = InlineKeyboardButton(
             text=f"📋 {label}",
             callback_data="copy_unavailable",
