@@ -3,10 +3,9 @@ utils/formatter.py
 ==================
 Helper functions for formatting Telegram posts with HTML parse mode.
 
-STYLE: Each section wrapped in « ... » on the SAME line (compact layout).
-- Single-line section: « text »
-- Multi-line section: « line 1
-                      line 2 »
+STYLE: Each section wrapped in « ... » AND inside its own <blockquote>.
+- Title: bold, outside blockquote
+- Each section: <blockquote>« text »</blockquote> (separate block per section)
 """
 
 from __future__ import annotations
@@ -99,15 +98,27 @@ def build_post3() -> str:
 
 
 def format_intro_post(raw_text: str) -> str:
-    """Format raw text as POST 2 — EACH section wrapped in « ... » compactly.
+    """Format raw text as POST 2 — EACH section in its OWN <blockquote> + « ».
 
-    Style:
-      - First section = HEADLINE (bold, outside quotes)
-      - Each subsequent section wrapped in « ... » ON THE SAME LINE:
-          * Single-line section: « text »
-          * Multi-line section:  « line 1
-                                 line 2 »
-      - Footer wrapped in « ... »
+    Style (matches reference image):
+      - First section = HEADLINE (bold, outside blockquote)
+      - Each subsequent section = wrapped in « ... » AND inside its own
+        separate <blockquote>...</blockquote> block.
+      - Footer also in its own <blockquote> + « ».
+
+    Example output structure::
+
+        <b>💣 Title</b>
+
+        <blockquote>« section 1 text »</blockquote>
+
+        <blockquote>« ⚙️ section 2 line 1
+        line 2 »</blockquote>
+
+        <blockquote>« 📥 section 3 »</blockquote>
+
+        <blockquote>« 🎮 Chat Host
+        📢 Game Host | فارسی ساز »</blockquote>
     """
     if not raw_text or not raw_text.strip():
         return ""
@@ -130,7 +141,7 @@ def format_intro_post(raw_text: str) -> str:
     if not sections:
         return ""
 
-    # ── Step 2: first section = headline (bold, outside quotes) ──
+    # ── Step 2: first section = headline (bold, outside blockquote) ──
     headline_lines = sections[0]
     result: List[str] = []
 
@@ -138,25 +149,33 @@ def format_intro_post(raw_text: str) -> str:
     for line in headline_lines[1:]:
         result.append(_process_inline(line))
 
-    # ── Step 3: each subsequent section wrapped in « ... » compactly ──
+    # ── Step 3: each subsequent section → its own <blockquote> with « » ──
     for section in sections[1:]:
-        if len(section) == 1:
-            # Single-line section: « text » (all on one line)
-            result.append(f"« {_process_inline(section[0])} »")
-        else:
-            # Multi-line section: « on first line, » on last line
-            result.append(f"« {_process_inline(section[0])}")
-            for line in section[1:-1]:
-                result.append(_process_inline(line))
-            result.append(f"{_process_inline(section[-1])} »")
+        # Build the inner content with « at start and » at end
+        inner_lines = [_process_inline(line) for line in section]
 
-    # ── Step 4: footer wrapped in « ... » ──
+        if len(inner_lines) == 1:
+            # Single-line: <blockquote>« text »</blockquote>
+            result.append(f"<blockquote>« {inner_lines[0]} »</blockquote>")
+        else:
+            # Multi-line: « on first line, » on last line, all inside one blockquote
+            block_lines = [f"« {inner_lines[0]}"]
+            block_lines.extend(inner_lines[1:-1])
+            block_lines.append(f"{inner_lines[-1]} »")
+            block_content = "\n".join(block_lines)
+            result.append(f"<blockquote>{block_content}</blockquote>")
+
+    # ── Step 4: footer in its own <blockquote> + « » ──
     full_text_lower = raw_text.lower()
     has_footer = ("chat host" in full_text_lower) or ("game host" in full_text_lower)
 
     if not has_footer:
-        result.append("« 🎮 Chat Host »")
-        result.append("« 📢 Game Host | فارسی ساز »")
+        footer_lines = [
+            "🎮 Chat Host",
+            "📢 Game Host | فارسی ساز",
+        ]
+        footer_inner = "\n".join(footer_lines)
+        result.append(f"<blockquote>« {footer_inner} »</blockquote>")
 
     return "\n".join(result)
 
