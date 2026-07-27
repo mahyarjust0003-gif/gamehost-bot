@@ -3,9 +3,10 @@ utils/formatter.py
 ==================
 Helper functions for formatting Telegram posts with HTML parse mode.
 
-STYLE: Each section wrapped in « ... » AND inside its own <blockquote>.
+STYLE: Each section in its OWN <blockquote> (no « » characters).
 - Title: bold, outside blockquote
-- Each section: <blockquote>« text »</blockquote> (separate block per section)
+- Each section: <blockquote>text</blockquote> (separate block per section)
+- Footer: in its own <blockquote>
 """
 
 from __future__ import annotations
@@ -98,27 +99,26 @@ def build_post3() -> str:
 
 
 def format_intro_post(raw_text: str) -> str:
-    """Format raw text as POST 2 — EACH section in its OWN <blockquote> + « ».
+    """Format raw text as POST 2 — EACH section in its OWN <blockquote>.
 
-    Style (matches reference image):
+    Style (matches reference image — NO « » characters, only blockquote):
       - First section = HEADLINE (bold, outside blockquote)
-      - Each subsequent section = wrapped in « ... » AND inside its own
-        separate <blockquote>...</blockquote> block.
-      - Footer also in its own <blockquote> + « ».
+      - Each subsequent section = its OWN separate <blockquote>...</blockquote>
+      - Footer = in its own <blockquote>
 
     Example output structure::
 
         <b>💣 Title</b>
 
-        <blockquote>« section 1 text »</blockquote>
+        <blockquote>section 1 text</blockquote>
 
-        <blockquote>« ⚙️ section 2 line 1
-        line 2 »</blockquote>
+        <blockquote>⚙️ section 2 line 1
+        line 2</blockquote>
 
-        <blockquote>« 📥 section 3 »</blockquote>
+        <blockquote>📥 section 3 text</blockquote>
 
-        <blockquote>« 🎮 Chat Host
-        📢 Game Host | فارسی ساز »</blockquote>
+        <blockquote>🎮 Chat Host
+        📢 Game Host | فارسی ساز</blockquote>
     """
     if not raw_text or not raw_text.strip():
         return ""
@@ -149,33 +149,22 @@ def format_intro_post(raw_text: str) -> str:
     for line in headline_lines[1:]:
         result.append(_process_inline(line))
 
-    # ── Step 3: each subsequent section → its own <blockquote> with « » ──
+    # ── Step 3: each subsequent section → its own <blockquote> ──
     for section in sections[1:]:
-        # Build the inner content with « at start and » at end
         inner_lines = [_process_inline(line) for line in section]
+        block_content = "\n".join(inner_lines)
+        result.append(f"<blockquote>{block_content}</blockquote>")
 
-        if len(inner_lines) == 1:
-            # Single-line: <blockquote>« text »</blockquote>
-            result.append(f"<blockquote>« {inner_lines[0]} »</blockquote>")
-        else:
-            # Multi-line: « on first line, » on last line, all inside one blockquote
-            block_lines = [f"« {inner_lines[0]}"]
-            block_lines.extend(inner_lines[1:-1])
-            block_lines.append(f"{inner_lines[-1]} »")
-            block_content = "\n".join(block_lines)
-            result.append(f"<blockquote>{block_content}</blockquote>")
-
-    # ── Step 4: footer in its own <blockquote> + « » ──
+    # ── Step 4: footer in its own <blockquote> ──
     full_text_lower = raw_text.lower()
     has_footer = ("chat host" in full_text_lower) or ("game host" in full_text_lower)
 
     if not has_footer:
-        footer_lines = [
+        footer_inner = "\n".join([
             "🎮 Chat Host",
             "📢 Game Host | فارسی ساز",
-        ]
-        footer_inner = "\n".join(footer_lines)
-        result.append(f"<blockquote>« {footer_inner} »</blockquote>")
+        ])
+        result.append(f"<blockquote>{footer_inner}</blockquote>")
 
     return "\n".join(result)
 
