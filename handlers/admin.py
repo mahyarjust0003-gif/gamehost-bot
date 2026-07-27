@@ -16,12 +16,9 @@ formatter**:
     Source) instantly from a template.  No waiting, no API calls.
 
 2.  Any **plain text message** (no command)  →  formatted as **POST 2**
-    (Game Intro with blockquote).  Mahyar pastes the raw intro text he
-    got from a separate, more capable AI, and the bot wraps it in the
-    correct ``> `` blockquote structure automatically.
+    (Game Intro with blockquote).
 
-3.  ``/file``  →  generates **POST 3** (File & Password) — a static
-    template that's always the same.
+3.  ``/file``  →  generates **POST 3** (File & Password).
 
 4.  ``/start``, ``/help``  →  welcome / usage guide.
 """
@@ -42,9 +39,7 @@ from aiogram.types import (
 )
 
 try:
-    # CopyTextButton was added in Bot API 7.4 / aiogram 3.7+
     from aiogram.types import CopyTextButton
-
     _HAS_COPY_TEXT = True
 except ImportError:  # pragma: no cover
     _HAS_COPY_TEXT = False
@@ -118,21 +113,31 @@ _HELP_TEXT = (
 async def _safe_send(message: Message, html_text: str, label: str) -> None:
     """Send a message with copy keyboard, fallback to no-keyboard on error.
 
-    Telegram's CopyTextButton has strict limits (256 chars, no HTML tags,
-    no control chars).  If sending with the keyboard fails, we retry
-    without it so the post always reaches the user.
+    IMPORTANT: parse_mode="HTML" is required for <blockquote>, <b>, <i>,
+    <code> tags to render.  Without it, Telegram shows raw text.
     """
     keyboard = _build_copy_keyboard(label, html_text)
     try:
-        await message.answer(format_post_html(html_text), reply_markup=keyboard)
+        await message.answer(
+            format_post_html(html_text),
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
     except Exception as e:
         logger.error(f"Send with keyboard failed ({label}): {e!r}")
-        # Fallback: send the post without the copy button
         try:
-            await message.answer(format_post_html(html_text))
+            await message.answer(
+                format_post_html(html_text),
+                parse_mode="HTML",
+            )
         except Exception as e2:
             logger.error(f"Send without keyboard also failed ({label}): {e2!r}")
-            await message.answer("⚠️ خطا در نمایش پست. لاگ رو چک کن.")
+            # Last resort: send raw text without any parsing
+            try:
+                plain = re.sub(r"<[^>]+>", "", html_text)
+                await message.answer(plain[:4000])
+            except Exception:
+                await message.answer("⚠️ خطا در نمایش پست. لاگ رو چک کن.")
 
 
 # ── Command handlers ─────────────────────────────────────────────────
@@ -141,13 +146,13 @@ async def _safe_send(message: Message, html_text: str, label: str) -> None:
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
     """Handle /start – show welcome message."""
-    await message.answer(_WELCOME_TEXT)
+    await message.answer(_WELCOME_TEXT, parse_mode="HTML")
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     """Handle /help – show usage guide."""
-    await message.answer(_HELP_TEXT)
+    await message.answer(_HELP_TEXT, parse_mode="HTML")
 
 
 @router.message(Command("file"))
@@ -159,16 +164,7 @@ async def cmd_file(message: Message) -> None:
 
 @router.message(Command("post"))
 async def cmd_post(message: Message) -> None:
-    """Handle /post – generate POST 1 (Poster & Source) instantly.
-
-    Usage::
-
-        /post Game Name | Team | Link
-        /post Game Name | Team
-        /post Game Name
-
-    No LLM, no web search — just template filling.  Instant! ⚡
-    """
+    """Handle /post – generate POST 1 (Poster & Source) instantly."""
     raw_args = message.text or ""
     args = raw_args[len("/post"):].strip()
 
@@ -177,17 +173,17 @@ async def cmd_post(message: Message) -> None:
             "⚠️ فرمت صحیح:\n"
             "<code>/post نام بازی | تیم | لینک</code>\n\n"
             "<i>مثال:</i>\n"
-            "<code>/post Cyberpunk 2077 | FitGirl | https://example.com</code>"
+            "<code>/post Cyberpunk 2077 | FitGirl | https://example.com</code>",
+            parse_mode="HTML",
         )
         return
 
     game_name, source_team, source_link = parse_one_shot_args(args)
 
     if not game_name:
-        await message.answer("⚠️ نام بازی نمی‌تونه خالی باشه.")
+        await message.answer("⚠️ نام بازی نمی‌تونه خالی باشه.", parse_mode="HTML")
         return
 
-    # Build POST 1 instantly — no waiting!
     post1 = build_post1(
         game_name=game_name,
         source_team=source_team,
@@ -202,21 +198,19 @@ async def cmd_post(message: Message) -> None:
 
 @router.message(F.text, ~F.text.startswith("/"))
 async def format_text_as_post2(message: Message) -> None:
-    """Any plain text (not a command) → format as POST 2.
-
-    Mahyar pastes the raw game-intro text he got from another AI, and
-    the bot wraps it in the correct blockquote structure.
-    """
+    """Any plain text (not a command) → format as POST 2."""
     raw_text = message.text or ""
     if not raw_text.strip():
-        await message.answer("⚠️ متن خالی است.")
+        await message.answer("⚠️ متن خالی است.", parse_mode="HTML")
         return
 
-    # Format the text as POST 2.
     post2 = format_intro_post(raw_text)
 
     if not post2:
-        await message.answer("⚠️ نتونستم متن رو فرمت کنم. دوباره تلاش کن.")
+        await message.answer(
+            "⚠️ نتونستم متن رو فرمت کنم. دوباره تلاش کن.",
+            parse_mode="HTML",
+        )
         return
 
     await _safe_send(message, post2, "پست ۲")
@@ -241,8 +235,8 @@ async def cq_copy_unavailable(query: CallbackQuery) -> None:
 async def catch_all_command(message: Message) -> None:
     """Handle unrecognized commands."""
     await message.answer(
-        "❓ دستور شناخته نشد.\n\n"
-        "📖 راهنما: <code>/help</code>"
+        "❓ دستور شناخته نشد.\n\n📖 راهنما: <code>/help</code>",
+        parse_mode="HTML",
     )
 
 
@@ -250,17 +244,12 @@ async def catch_all_command(message: Message) -> None:
 
 
 def parse_one_shot_args(args: str) -> tuple[str, str, str]:
-    """Parse ``/post Game | Team | Link`` one-shot arguments.
-
-    Returns a ``(game_name, source_team, source_link)`` tuple.  Missing
-    fields default to empty strings.
-    """
+    """Parse ``/post Game | Team | Link`` one-shot arguments."""
     parts = [p.strip() for p in args.split("|")]
     game_name = parts[0] if len(parts) > 0 else ""
     source_team = parts[1] if len(parts) > 1 else ""
     source_link = parts[2] if len(parts) > 2 else ""
 
-    # If the team field itself contains "Team (link)", split it.
     if source_team and not source_link:
         team, link = parse_source_info(source_team)
         source_team, source_link = team, link
@@ -269,55 +258,33 @@ def parse_one_shot_args(args: str) -> tuple[str, str, str]:
 
 
 def parse_source_info(text: str) -> tuple[str, str]:
-    """Parse source info from various natural formats.
-
-    Accepted formats::
-
-        Team Name (https://link.com)
-        Team Name
-        https://link.com  (link only → team becomes empty)
-
-    Returns ``(team_name, source_link)``.
-    """
+    """Parse source info from various natural formats."""
     text = text.strip()
 
-    # "Team (https://link)" format
     match = re.match(r"^(.+?)\s*\((https?://[^\s)]+)\)\s*$", text)
     if match:
         return match.group(1).strip(), match.group(2).strip()
 
-    # Just a URL → team unknown
     if re.match(r"https?://", text):
         return "", text
 
-    # Just a team name
     return text, ""
 
 
 # ── Keyboard builders ────────────────────────────────────────────────
 
 
-# Telegram hard limit for copy_text button content
 _COPY_TEXT_MAX_LEN = 256
 
 
 def _build_copy_keyboard(label: str, raw_text: str) -> InlineKeyboardMarkup:
-    """Build an inline keyboard with a copy-to-clipboard button.
-
-    Telegram's CopyTextButton has strict requirements:
-      • text must not be empty
-      • text must not exceed 256 chars
-      • HTML tags / control chars cause ``BUTTON_COPY_TEXT_INVALID``
-
-    We strip HTML tags, decode entities, truncate, and fall back to a
-    no-op button if the result is unusable.
-    """
+    """Build an inline keyboard with a copy-to-clipboard button."""
     clean_text = sanitize_raw_for_copy(raw_text)
 
-    # Strip any remaining HTML tags (<b>, <i>, <code>, <blockquote>, ...)
+    # Strip any remaining HTML tags
     clean_text = re.sub(r"<[^>]+>", "", clean_text)
 
-    # Decode common HTML entities that may have survived
+    # Decode common HTML entities
     clean_text = (
         clean_text
         .replace("&amp;", "&")
@@ -328,14 +295,13 @@ def _build_copy_keyboard(label: str, raw_text: str) -> InlineKeyboardMarkup:
         .replace("&nbsp;", " ")
     )
 
-    # Collapse runs of whitespace into a single space
+    # Collapse runs of whitespace
     clean_text = re.sub(r"\s+", " ", clean_text).strip()
 
-    # Truncate to Telegram's 256-char limit (leave room for "...")
+    # Truncate to Telegram's 256-char limit
     if len(clean_text) > _COPY_TEXT_MAX_LEN:
         clean_text = clean_text[: _COPY_TEXT_MAX_LEN - 3] + "..."
 
-    # If text is empty or copy not supported → use fallback button
     if not clean_text or not _HAS_COPY_TEXT:
         button = InlineKeyboardButton(
             text=f"📋 {label}",
