@@ -1,0 +1,38 @@
+# ==============================================================================
+# Render.com Blueprint — Telegram Game Host Bot
+# ==============================================================================
+# This file lets Render auto-configure the service from the repository.
+# After pushing to GitHub, go to:
+#   https://dashboard.render.com/blueprints
+# and connect this repo — Render will read this file automatically.
+#
+# Secret env vars (BOT_TOKEN, COHERE_API_TOKEN, ADMIN_IDS) are marked
+# ``sync: false`` so you must enter them manually in the Render dashboard
+# (they are NEVER stored in the repo).
+# ==============================================================================
+
+services:
+  - type: web
+    name: gamehost-bot
+    runtime: python
+    region: oregon
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # ── Secrets (set these in the Render dashboard) ──
+      - key: BOT_TOKEN
+        sync: false
+      - key: COHERE_API_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      # ── Optional ──
+      - key: COHERE_MODEL
+        value: command-r-plus
+      - key: CHANNEL_ID
+        sync: false
