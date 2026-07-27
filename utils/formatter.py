@@ -3,12 +3,10 @@ utils/formatter.py
 ==================
 Helper functions for formatting Telegram posts with HTML parse mode.
 
-KEY RULES:
-- Each "section" (paragraph separated by empty lines) gets its OWN
-  <blockquote> block — NOT one giant blockquote.
-- First section = headline (bold, outside blockquote).
-- URLs are clickable <a> tags.
-- HTML special chars are escaped except in allowed tags.
+STYLE: Each section wrapped in « ... » (NOT Telegram blockquote).
+- Title: bold, outside quotes
+- Each section: wrapped in « ... »
+- Footer: wrapped in « ... »
 """
 
 from __future__ import annotations
@@ -25,7 +23,6 @@ _LINK_RE: re.Pattern[str] = re.compile(
 _URL_RE: re.Pattern[str] = re.compile(
     r'(?<!href=")(?<!")https?://[^\s<>"\')]+'
 )
-_BLOCKQUOTE_LINE_RE: re.Pattern[str] = re.compile(r"^[ \t]*>(\s(.*))?$")
 _ALLOWED_TAG_RE: re.Pattern[str] = re.compile(
     r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|tg-spoiler|blockquote)(?:\s[^>]*)?>",
     re.IGNORECASE,
@@ -38,30 +35,14 @@ _PLACEHOLDER = "__TG_PROTECTED_{idx}__"
 
 def format_post_html(raw_text: str) -> str:
     """Convert raw post text into Telegram-HTML-safe markup.
-
-    Handles ``> `` blockquote markers if present in the raw text.
-    For section-based blockquotes (POST 2), use format_intro_post().
+    
+    Handles existing « » or > markers in the text, plus inline formatting.
     """
     lines = raw_text.split("\n")
     output: List[str] = []
-    _in_blockquote = False
 
     for line in lines:
-        match = _BLOCKQUOTE_LINE_RE.match(line)
-        if match:
-            content = match.group(2) or ""
-            if not _in_blockquote:
-                output.append("<blockquote>")
-                _in_blockquote = True
-            output.append(_process_inline(content))
-        else:
-            if _in_blockquote:
-                output.append("</blockquote>")
-                _in_blockquote = False
-            output.append(_process_inline(line))
-
-    if _in_blockquote:
-        output.append("</blockquote>")
+        output.append(_process_inline(line))
 
     return "\n".join(output)
 
@@ -86,15 +67,7 @@ _GAME_HOST_LINE = "📢 𝑮𝒂𝒎𝒆 𝑯𝒐𝒔𝒕 | فارسی ساز (h
 
 
 def build_post1(game_name: str, source_team: str, source_link: str) -> str:
-    """Build POST 1 (Poster & Source) — clean, simple, pasteable.
-
-    Structure:
-      - Bold game title (headline)
-      - Short request note
-      - Source line with clickable link
-      - Comment prompt
-      - Footer with clickable channel links
-    """
+    """Build POST 1 (Poster & Source) — clean, simple."""
     safe_game = html.escape(game_name, quote=False)
     safe_team = html.escape(source_team, quote=False)
 
@@ -131,53 +104,52 @@ def build_post3() -> str:
 
 
 def format_intro_post(raw_text: str) -> str:
-    """Format raw text as POST 2 — EACH SECTION in its OWN blockquote.
-
-    How it works:
-      1. Split text into "sections" — groups of consecutive non-empty
-         lines separated by empty lines.
-      2. First section = HEADLINE (bold, outside blockquote).
-      3. Each subsequent section = its OWN separate <blockquote> block.
-      4. Footer appended at the end (outside blockquote).
-
+    """Format raw text as POST 2 — EACH section wrapped in « ... ».
+    
+    Style (like model B):
+      - First section = HEADLINE (bold, outside quotes)
+      - Each subsequent section = wrapped in « ... »
+      - Footer wrapped in « ... »
+    
     Example input::
-
-        The First Berserker: KHAZAN
-
-        یک بازی اکشن نقش‌آفرینی خشن
-        توسعه‌یافته توسط Neowiz
-
-        ⚙️ سیستم مورد نیاز:
+    
+        💣 خفن‌ترین ماد...
+        
+        این ماد رسما بازی اصلی رو...
+        
+        ⚙️ حداقل سیستم:
         CPU: i5
-        RAM: 8GB
-
-        📷 حجم: 30GB
-
-    Example output structure::
-
-        <b>The First Berserker: KHAZAN</b>
-
-        <blockquote>
-        یک بازی اکشن نقش‌آفرینی خشن
-        توسعه‌یافته توسط Neowiz
-        </blockquote>
-
-        <blockquote>
-        ⚙️ سیستم مورد نیاز:
+        
+        📥 حجم: 11GB
+    
+    Example output::
+    
+        <b>💣 خفن‌ترین ماد...</b>
+        
+        «
+        این ماد رسما بازی اصلی رو...
+        »
+        
+        «
+        ⚙️ حداقل سیستم:
         CPU: i5
-        RAM: 8GB
-        </blockquote>
-
-        <blockquote>
-        📷 حجم: 30GB
-        </blockquote>
+        »
+        
+        «
+        📥 حجم: 11GB
+        »
+        
+        «
+        🎮 Chat Host
+        📢 Game Host | فارسی ساز
+        »
     """
     if not raw_text or not raw_text.strip():
         return ""
 
     raw_lines = raw_text.strip().split("\n")
 
-    # ── Step 1: group lines into sections (paragraphs) ──
+    # ── Step 1: group lines into sections (paragraphs separated by empty lines) ──
     sections: List[List[str]] = []
     current: List[str] = []
     for line in raw_lines:
@@ -193,33 +165,34 @@ def format_intro_post(raw_text: str) -> str:
     if not sections:
         return ""
 
-    # ── Step 2: first section = headline (bold, outside blockquote) ──
+    # ── Step 2: first section = headline (bold, outside quotes) ──
     headline_lines = sections[0]
     result: List[str] = []
 
     # First line of headline = bold title
-    result.append(f"<b>{headline_lines[0]}</b>")
-    # Remaining lines of headline = plain (still outside blockquote)
+    result.append(f"<b>{_process_inline(headline_lines[0])}</b>")
+    # Remaining lines of headline = plain (still outside quotes)
     for line in headline_lines[1:]:
         result.append(_process_inline(line))
 
-    # ── Step 3: each subsequent section = its own blockquote ──
+    # ── Step 3: each subsequent section wrapped in « ... » ──
     for section in sections[1:]:
-        result.append("")  # blank line before each blockquote for spacing
-        result.append("<blockquote>")
+        result.append("")  # blank line before each block for spacing
+        result.append("«")
         for line in section:
             result.append(_process_inline(line))
-        result.append("</blockquote>")
+        result.append("»")
 
-    # ── Step 4: footer (outside blockquote) ──
-    # Check if footer already present in the text
+    # ── Step 4: footer wrapped in « ... » ──
     full_text_lower = raw_text.lower()
     has_footer = ("chat host" in full_text_lower) or ("game host" in full_text_lower)
 
     if not has_footer:
         result.append("")
+        result.append("«")
         result.append("🎮 Chat Host")
         result.append("📢 Game Host | فارسی ساز")
+        result.append("»")
 
     return "\n".join(result)
 
@@ -229,13 +202,13 @@ def format_intro_post(raw_text: str) -> str:
 
 def _process_inline(text: str) -> str:
     """Process a single line of inline content.
-
+    
     Steps (order matters!):
-      1. Convert ``[text](url)`` → ``<a href="url">text</a>``.
-      2. Convert bare URLs → ``<a href="url">url</a>``.
-      3. Protect ``<a>`` tags AND allowed HTML tags (<b>, <i>, ...).
-      4. Escape remaining HTML entities.
-      5. Restore protected fragments.
+      1. Convert [text](url) → <a href="url">text</a>
+      2. Convert bare URLs → <a href="url">url</a>
+      3. Protect <a> tags AND allowed HTML tags (<b>, <i>, ...)
+      4. Escape remaining HTML entities
+      5. Restore protected fragments
     """
     text = _LINK_RE.sub(_link_to_html, text)
     text = _URL_RE.sub(_url_to_link, text)
